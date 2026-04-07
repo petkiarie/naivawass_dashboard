@@ -3,7 +3,8 @@
 from rest_framework import serializers
 from .models import (
     Region, ProductionSite, WaterSource, Meter, MeterReading,
-    ProductionTarget, DailyProduction, MonthlyProduction, WaterQualityTest
+    ProductionTarget, DailyProduction, MonthlyProduction, WaterQualityTest,
+    CompanyMonthlySummary,
 )
 
 
@@ -244,20 +245,31 @@ class MonthlyProductionSerializer(serializers.ModelSerializer):
 
 
 class MonthlyProductionSummarySerializer(serializers.ModelSerializer):
-    """Lightweight serializer for dashboard/list views"""
+    """Dashboard list serializer — includes all fields needed by the production dashboard."""
     production_site_name = serializers.CharField(source='production_site.name', read_only=True)
     production_site_code = serializers.CharField(source='production_site.code', read_only=True)
     region_name = serializers.CharField(source='production_site.region.name', read_only=True)
-    
+    target_details = ProductionTargetSerializer(source='target', read_only=True)
+
     class Meta:
         model = MonthlyProduction
         fields = [
             'id', 'production_site', 'production_site_name', 'production_site_code',
-            'region_name', 'year', 'month', 'water_abstracted_m3',
-            'water_available_for_sale_m3', 'total_power_kwh',
-            'power_efficiency_kwh_per_m3', 'total_direct_costs',
-            'total_cost_per_m3', 'water_abstraction_realization_percent',
-            'is_finalized'
+            'region_name', 'year', 'month', 'closing_date',
+            # Water
+            'water_abstracted_m3', 'production_loss_m3', 'water_available_for_sale_m3',
+            'production_loss_percentage',
+            # Power
+            'power_grid_kwh', 'power_solar_kwh', 'total_power_kwh',
+            'power_efficiency_kwh_per_m3', 'solar_percentage',
+            # Costs
+            'power_costs', 'repair_maintenance_costs', 'abstraction_fee',
+            'chemical_costs', 'total_direct_costs',
+            'power_cost_per_m3', 'power_cost_per_kwh', 'total_cost_per_m3',
+            # Target comparison
+            'target', 'target_details', 'water_abstraction_realization_percent',
+            # Status
+            'is_finalized',
         ]
 
 
@@ -279,6 +291,13 @@ class WaterQualityTestSerializer(serializers.ModelSerializer):
             'tested_by', 'lab_reference', 'notes',
             'created_at', 'updated_at'
         ]
+        read_only_fields = ['created_at', 'updated_at']
+
+
+class CompanyMonthlySummarySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = CompanyMonthlySummary
+        fields = '__all__'
         read_only_fields = ['created_at', 'updated_at']
 
 

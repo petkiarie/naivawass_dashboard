@@ -204,16 +204,20 @@ class DistributionMeter(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        # Must have either zone or DMA
-        if not self.zone and not self.dma:
-            raise ValidationError("Meter must be linked to either a zone or DMA")
+        # Zone/DMA inlet meters must be linked to a zone or DMA respectively
+        if self.meter_location_type == 'ZONE_INLET' and not self.zone:
+            raise ValidationError("Zone inlet meters must be linked to a zone")
+        if self.meter_location_type == 'DMA_INLET' and not self.dma:
+            raise ValidationError("DMA inlet meters must be linked to a DMA")
 
 
 class DistributionMeterReading(models.Model):
     """Daily meter readings for distribution network"""
     meter = models.ForeignKey(
         DistributionMeter,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name='readings'
     )
     reading_date = models.DateField()

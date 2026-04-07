@@ -5,7 +5,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     RegionViewSet, ProductionSiteViewSet, WaterSourceViewSet,
     MeterViewSet, MeterReadingViewSet, ProductionTargetViewSet,
-    DailyProductionViewSet, MonthlyProductionViewSet, WaterQualityTestViewSet
+    DailyProductionViewSet, MonthlyProductionViewSet, WaterQualityTestViewSet,
+    CompanyMonthlySummaryViewSet,
 )
 
 app_name = 'production'
@@ -20,6 +21,7 @@ router.register(r'production-targets', ProductionTargetViewSet, basename='produc
 router.register(r'daily-production', DailyProductionViewSet, basename='dailyproduction')
 router.register(r'monthly-production', MonthlyProductionViewSet, basename='monthlyproduction')
 router.register(r'water-quality-tests', WaterQualityTestViewSet, basename='waterqualitytest')
+router.register(r'company-summary', CompanyMonthlySummaryViewSet, basename='companymonthlysummary')
 
 urlpatterns = [
     path('', include(router.urls)),

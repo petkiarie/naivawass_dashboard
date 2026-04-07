@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 
 from .models import (
     Region, ProductionSite, WaterSource, Meter, MeterReading,
-    ProductionTarget, DailyProduction, MonthlyProduction, WaterQualityTest
+    ProductionTarget, DailyProduction, MonthlyProduction, WaterQualityTest,
+    CompanyMonthlySummary,
 )
 from .serializers import (
     RegionSerializer, ProductionSiteListSerializer, ProductionSiteDetailSerializer,
@@ -19,7 +20,8 @@ from .serializers import (
     MeterReadingCreateSerializer, ProductionTargetSerializer,
     DailyProductionSerializer, MonthlyProductionSerializer,
     MonthlyProductionSummarySerializer, WaterQualityTestSerializer,
-    DashboardSummarySerializer, ProductionComparisonSerializer
+    DashboardSummarySerializer, ProductionComparisonSerializer,
+    CompanyMonthlySummarySerializer,
 )
 
 
@@ -301,61 +303,167 @@ class MonthlyProductionViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['get'])
     def dashboard_summary(self, request):
-        """Get aggregated dashboard summary"""
+        """Get aggregated dashboard summary.
+
+        Supports two filtering modes:
+          - fy_year=<n>  — full financial year (Jul n – Jun n+1)
+          - year + optional month — specific calendar period
+        """
+        fy_year = request.query_params.get('fy_year')
         year = request.query_params.get('year')
         month = request.query_params.get('month')
         region = request.query_params.get('region')
-        
+        production_site = request.query_params.get('production_site')
+
         queryset = self.queryset
-        
-        if year:
-            queryset = queryset.filter(year=year)
-        if month:
-            queryset = queryset.filter(month=month)
-        if region:
-            queryset = queryset.filter(production_site__region_id=region)
-        
-        # Aggregate data
+        fy_mode = False
+
+        try:
+            if fy_year is not None:
+                fy_year = int(fy_year)
+                fy_mode = True
+                queryset = queryset.filter(
+                    Q(year=fy_year, month__gte=7) | Q(year=fy_year + 1, month__lte=6)
+                )
+            else:
+                if year is not None:
+                    year = int(year)
+                    queryset = queryset.filter(year=year)
+
+                if month is not None:
+                    month = int(month)
+                    if month < 1 or month > 12:
+                        return Response(
+                            {'detail': 'month must be between 1 and 12'},
+                            status=status.HTTP_400_BAD_REQUEST
+                        )
+                    queryset = queryset.filter(month=month)
+
+            if region:
+                queryset = queryset.filter(production_site__region_id=int(region))
+
+            if production_site:
+                queryset = queryset.filter(production_site_id=int(production_site))
+
+        except ValueError:
+            return Response(
+                {'detail': 'fy_year, year, month, region, and production_site must be valid integers'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         aggregated = queryset.aggregate(
             total_water_abstracted=Sum('water_abstracted_m3'),
             total_production_loss=Sum('production_loss_m3'),
+            total_water_supplied=Sum('water_available_for_sale_m3'),
             total_power_consumption=Sum('total_power_kwh'),
             total_solar_power=Sum('power_solar_kwh'),
+            total_grid_power=Sum('power_grid_kwh'),
             total_costs=Sum('total_direct_costs'),
+            total_power_costs=Sum('power_costs'),
+            total_rm_costs=Sum('repair_maintenance_costs'),
+            total_abstraction_fee=Sum('abstraction_fee'),
+            total_chemical_costs=Sum('chemical_costs'),
             avg_efficiency=Avg('power_efficiency_kwh_per_m3'),
-            avg_realization=Avg('water_abstraction_realization_percent')
+            avg_realization=Avg('water_abstraction_realization_percent'),
         )
-        
-        # Calculate percentages
+
         total_water = aggregated['total_water_abstracted'] or 0
         total_loss = aggregated['total_production_loss'] or 0
+        total_supplied = aggregated['total_water_supplied'] or 0
         total_power = aggregated['total_power_consumption'] or 0
         total_solar = aggregated['total_solar_power'] or 0
-        
+        total_grid = aggregated['total_grid_power'] or 0
+        total_costs = aggregated['total_costs'] or 0
+
         loss_percentage = (total_loss / total_water * 100) if total_water else 0
         solar_percentage = (total_solar / total_power * 100) if total_power else 0
-        avg_cost_per_m3 = (aggregated['total_costs'] / total_water) if total_water else 0
-        
+        avg_cost_per_m3 = (total_costs / total_water) if total_water else 0
+        efficiency = (total_power / total_water) if total_water else 0
+
+        # ── Aggregate targets for the same scope ────────────────────────
+        if fy_mode:
+            target_qs = ProductionTarget.objects.filter(
+                Q(year=fy_year, month__gte=7) | Q(year=fy_year + 1, month__lte=6)
+            )
+        else:
+            target_filters = {}
+            if year is not None and month is not None:
+                target_filters['year'] = year
+                target_filters['month'] = month
+            elif year is not None:
+                target_filters['year'] = year
+            target_qs = ProductionTarget.objects.filter(**target_filters)
+
+        if region:
+            target_qs = target_qs.filter(production_site__region_id=int(region))
+        if production_site:
+            target_qs = target_qs.filter(production_site_id=int(production_site))
+
+        target_agg = target_qs.aggregate(
+            target_water_abstracted=Sum('water_abstraction_target_m3'),
+            target_water_supplied=Sum('water_supply_target_m3'),
+            target_production_loss=Sum('production_loss_target_m3'),
+            target_power_grid=Sum('power_grid_target_kwh'),
+            target_power_solar=Sum('power_solar_target_kwh'),
+        )
+
+        t_water = target_agg['target_water_abstracted'] or 0
+        t_supplied = target_agg['target_water_supplied'] or 0
+        t_loss = target_agg['target_production_loss'] or 0
+        t_grid = target_agg['target_power_grid'] or 0
+        t_solar = target_agg['target_power_solar'] or 0
+        t_power = t_grid + t_solar
+        t_loss_pct = (t_loss / t_water * 100) if t_water else 0
+        t_solar_pct = (t_solar / t_power * 100) if t_power else 0
+        t_efficiency = (t_power / t_water) if t_water else 0
+
+        if fy_mode:
+            period = f"FY {fy_year}/{str(fy_year + 1)[-2:]}"
+        elif year is not None and month is not None:
+            period = f"{year}-{month:02d}"
+        elif year is not None:
+            period = str(year)
+        else:
+            period = 'All periods'
+
         summary = {
-            'period': f"{year}-{month:02d}" if year and month else 'All periods',
+            'period': period,
             'region': region or 'All regions',
+            'production_site': production_site or 'All sites',
             'total_sites': queryset.values('production_site').distinct().count(),
             'active_sites': queryset.filter(
                 production_site__is_active=True
             ).values('production_site').distinct().count(),
+            # Actuals
             'total_water_abstracted': total_water,
+            'total_water_supplied': total_supplied,
             'total_production_loss': total_loss,
             'production_loss_percentage': loss_percentage,
             'total_power_consumption': total_power,
+            'total_grid_power': total_grid,
+            'total_solar_power': total_solar,
             'solar_power_percentage': solar_percentage,
-            'average_power_efficiency': aggregated['avg_efficiency'] or 0,
-            'total_costs': aggregated['total_costs'] or 0,
+            'average_power_efficiency': efficiency,
+            'total_costs': total_costs,
+            'total_power_costs': aggregated['total_power_costs'] or 0,
+            'total_rm_costs': aggregated['total_rm_costs'] or 0,
+            'total_abstraction_fee': aggregated['total_abstraction_fee'] or 0,
+            'total_chemical_costs': aggregated['total_chemical_costs'] or 0,
             'average_cost_per_m3': avg_cost_per_m3,
-            'target_realization_percentage': aggregated['avg_realization'] or 0
+            'target_realization_percentage': aggregated['avg_realization'] or 0,
+            # Targets
+            'target_water_abstracted': t_water,
+            'target_water_supplied': t_supplied,
+            'target_production_loss': t_loss,
+            'target_production_loss_percentage': t_loss_pct,
+            'target_power_consumption': t_power,
+            'target_grid_power': t_grid,
+            'target_solar_power': t_solar,
+            'target_solar_percentage': t_solar_pct,
+            'target_power_efficiency': t_efficiency,
         }
-        
-        serializer = DashboardSummarySerializer(summary)
-        return Response(serializer.data)
+
+        return Response(summary)    
     
     @action(detail=False, methods=['get'])
     def target_comparison(self, request):
@@ -476,23 +584,23 @@ class WaterQualityTestViewSet(viewsets.ModelViewSet):
     search_fields = ['parameter_tested', 'production_site__name']
     ordering_fields = ['test_date', 'production_site']
     ordering = ['-test_date', 'production_site']
-    
+
     @action(detail=False, methods=['get'])
     def compliance_summary(self, request):
         """Get compliance summary for a period"""
         start_date = request.query_params.get('start_date')
         end_date = request.query_params.get('end_date')
         production_site = request.query_params.get('production_site')
-        
+
         queryset = self.queryset
-        
+
         if start_date:
             queryset = queryset.filter(test_date__gte=start_date)
         if end_date:
             queryset = queryset.filter(test_date__lte=end_date)
         if production_site:
             queryset = queryset.filter(production_site_id=production_site)
-        
+
         # Calculate compliance by type and location
         summary = {}
         for test_type in ['CHEMICAL', 'BIOLOGICAL']:
@@ -500,7 +608,7 @@ class WaterQualityTestViewSet(viewsets.ModelViewSet):
                 tests = queryset.filter(test_type=test_type, test_location=location)
                 total = tests.count()
                 compliant = tests.filter(is_compliant=True).count()
-                
+
                 key = f"{test_type.lower()}_{location.lower()}"
                 summary[key] = {
                     'total_tests': total,
@@ -508,5 +616,16 @@ class WaterQualityTestViewSet(viewsets.ModelViewSet):
                     'non_compliant_tests': total - compliant,
                     'compliance_percentage': (compliant / total * 100) if total else 100
                 }
-        
+
         return Response(summary)
+
+
+class CompanyMonthlySummaryViewSet(viewsets.ModelViewSet):
+    """ViewSet for CompanyMonthlySummary — company-level costs, quality, regional data"""
+    queryset = CompanyMonthlySummary.objects.all()
+    serializer_class = CompanyMonthlySummarySerializer
+    permission_classes = [IsAuthenticated]
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ['year', 'month', 'is_finalized']
+    ordering_fields = ['year', 'month']
+    ordering = ['-year', '-month']
